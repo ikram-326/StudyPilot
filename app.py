@@ -115,6 +115,16 @@ def get_today_plan_text():
     return f"Today: {st.session_state.today_hours:g}h of smart revision"
 
 # 3. Custom CSS matching Figma design
+def extract_text_from_file(uploaded_file):
+    if uploaded_file.name.endswith(".pdf"):
+        try:
+            from pypdf import PdfReader
+            reader = PdfReader(uploaded_file)
+            return "\n".join(page.extract_text() or "" for page in reader.pages)
+        except Exception as e:
+            return f"PDF read error: {e}"
+    return uploaded_file.read().decode("utf-8", errors="ignore")
+
 sidebar_disp = "block" if st.session_state.entered else "none"
 app_bg = "#F8FAFC" if st.session_state.entered else "radial-gradient(circle at 15% 25%, #DCEBFE 0%, transparent 45%), radial-gradient(circle at 85% 30%, #FCE7D8 0%, transparent 45%), radial-gradient(circle at 50% 85%, #DCFCE7 0%, #F8FAFC 60%)"
 
@@ -270,59 +280,134 @@ else:
     # PAGE: MODULES (Step 2 - Overview & Creation)
     # ------------------------------------------
     if st.session_state.page == "Modules":
-        col_title, col_add = st.columns([3, 1])
-        with col_title:
-            st.title("📚 My Modules")
-            st.caption("Manage your subjects, coefficients, study materials and readiness.")
-        with col_add:
-            with st.popover("➕ Add new module", use_container_width=True):
-                new_name = st.text_input("Module name", placeholder="e.g. Algorithms")
-                new_coef = st.number_input("Coefficient", min_value=1, max_value=10, value=3)
-                new_icon = st.selectbox("Icon", ["📐", "⚛️", "💻", "🌍", "🧪", "📊", "📖", "⚖️"])
-                new_color = st.color_picker("Module color", "#3B82F6")
-                new_readiness = st.slider("Initial readiness (%)", 0, 100, 20)
-                if st.button("Create module", type="primary", use_container_width=True):
-                    if new_name.strip():
-                        st.session_state.modules.append({
-                            "id": new_name.lower().replace(" ", "_") + str(len(st.session_state.modules)),
-                            "name": new_name.strip(),
-                            "coef": new_coef,
-                            "color": new_color,
-                            "bg_light": "#F8FAFC",
-                            "icon": new_icon,
-                            "readiness": new_readiness,
-                            "docs": []
-                        })
-                        st.rerun()
+        # A. VUE DÉTAILLÉE D'UN MODULE
+        if st.session_state.selected_module is not None:
+            mod = next((m for m in st.session_state.modules if m["id"] == st.session_state.selected_module), None)
+            if mod is None:
+                st.session_state.selected_module = None
+                st.rerun()
 
-        st.divider()
+            if st.button("← Back to all modules"):
+                st.session_state.selected_module = None
+                st.rerun()
 
-        if not st.session_state.modules:
-            st.info("👋 You don't have any modules yet! Click **'➕ Add new module'** above or **'✨ Load Demo Student'** in the sidebar to populate sample courses.")
+            st.markdown(f"""
+                <div style="border-left: 6px solid {mod['color']}; padding-left: 16px; margin: 12px 0 20px 0;">
+                    <h1 style="margin:0;">{mod['icon']} {mod['name']}</h1>
+                    <p style="color:#64748B; margin:4px 0 0 0;">Coefficient {mod['coef']} · {len(mod['docs'])} study material(s)</p>
+                </div>
+            """, unsafe_allow_html=True)
+
+            col_left, col_right = st.columns([1.2, 1.8], gap="large")
+
+            with col_left:
+                st.subheader("📊 Module Settings & Progress")
+                new_readiness = st.slider("Current readiness (%)", 0, 100, mod["readiness"], key=f"slider_{mod['id']}")
+                new_coef = st.number_input("Coefficient", min_value=1, max_value=10, value=mod["coef"], key=f"coef_{mod['id']}")
+                if new_readiness != mod["readiness"] or new_coef != mod["coef"]:
+                    mod["readiness"] = new_readiness
+                    mod["coef"] = new_coef
+                    st.rerun()
+
+                st.divider()
+                if st.button("🧠 Generate Quiz on this Module", type="primary", use_container_width=True):
+                    st.session_state.quiz_module_id = mod["id"]
+                    st.session_state.page = "Study session"
+                    st.rerun()
+
+            with col_right:
+                st.subheader("📂 Course Materials (Lectures, TD, Past Exams)")
+                with st.expander("➕ Add new document (File or Text)", expanded=True):
+                    doc_title = st.text_input("Document title", placeholder="e.g. Chapter 4 - Differential Equations")
+                    doc_type = st.selectbox("Category", ["Lecture", "Tutorial (TD)", "Past Exam", "Summary Notes"])
+                    uploaded_doc = st.file_uploader("Upload PDF or TXT file", type=["pdf", "txt", "md"], key=f"up_{mod['id']}")
+                    pasted_text = st.text_area("Or paste course notes directly", height=100, placeholder="Paste key formulas, definitions or excerpts here...")
+
+                    if st.button("Save document", use_container_width=True):
+                        content = ""
+                        if uploaded_doc is not None:
+                            content = extract_text_from_file(uploaded_doc)
+                        elif pasted_text.strip():
+                            content = pasted_text.strip()
+
+                        if doc_title.strip() and content:
+                            mod["docs"].append({
+                                "title": doc_title.strip(),
+                                "type": doc_type,
+                                "content": content
+                            })
+                            st.success(f"Added '{doc_title}'!")
+                            st.rerun()
+                        else:
+                            st.warning("Please enter a title and upload a file or paste text.")
+
+                if not mod["docs"]:
+                    st.info("No documents uploaded yet for this module.")
+                else:
+                    for i, doc in enumerate(mod["docs"]):
+                        with st.container(border=True):
+                            d_col1, d_col2 = st.columns([4, 1])
+                            with d_col1:
+                                st.markdown(f"**{doc['title']}** `{doc['type']}`")
+                                preview = doc["content"][:180] + ("..." if len(doc["content"]) > 180 else "")
+                                st.caption(preview)
+                            with d_col2:
+                                if st.button("🗑️", key=f"del_{mod['id']}_{i}", help="Delete document"):
+                                    mod["docs"].pop(i)
+                                    st.rerun()
+
+        # B. VUE GRILLE DE TOUS LES MODULES
         else:
-            cols = st.columns(2)
-            for idx, mod in enumerate(st.session_state.modules):
-                with cols[idx % 2]:
-                    st.markdown(f"""
-                        <div class="module-card" style="border-top: 4px solid {mod['color']};">
-                            <div style="display:flex; justify-content:space-between; align-items:center;">
-                                <h3 style="margin:0; color:#1E293B;">{mod['icon']} {mod['name']}</h3>
-                                <span style="background:{mod['color']}20; color:{mod['color']}; padding:3px 10px; border-radius:999px; font-size:0.8rem; font-weight:600;">Coef {mod['coef']}</span>
-                            </div>
-                            <p style="color:#64748B; font-size:0.9rem; margin: 10px 0 6px 0;">
-                                📄 {len(mod['docs'])} document(s) uploaded · Readiness: <b>{mod['readiness']}%</b>
-                            </p>
-                        </div>
-                    """, unsafe_allow_html=True)
-                    st.progress(mod["readiness"] / 100)
-                    if st.button(f"Open {mod['name']} →", key=f"open_{mod['id']}", use_container_width=True):
-                        st.session_state.selected_module = mod["id"]
-                        st.toast(f"Module detail view for {mod['name']} coming in Step 3!", icon="📂")
-                    st.write("")
+            col_title, col_add = st.columns([3, 1])
+            with col_title:
+                st.title("📚 My Modules")
+                st.caption("Manage your subjects, coefficients, study materials and readiness.")
+            with col_add:
+                with st.popover("➕ Add new module", use_container_width=True):
+                    new_name = st.text_input("Module name", placeholder="e.g. Algorithms")
+                    new_coef = st.number_input("Coefficient", min_value=1, max_value=10, value=3)
+                    new_icon = st.selectbox("Icon", ["📐", "⚛️", "💻", "🌍", "🧪", "📊", "📖", "⚖️"])
+                    new_color = st.color_picker("Module color", "#3B82F6")
+                    new_readiness = st.slider("Initial readiness (%)", 0, 100, 20)
+                    if st.button("Create module", type="primary", use_container_width=True):
+                        if new_name.strip():
+                            st.session_state.modules.append({
+                                "id": new_name.lower().replace(" ", "_") + str(len(st.session_state.modules)),
+                                "name": new_name.strip(),
+                                "coef": new_coef,
+                                "color": new_color,
+                                "bg_light": "#F8FAFC",
+                                "icon": new_icon,
+                                "readiness": new_readiness,
+                                "docs": []
+                            })
+                            st.rerun()
 
-    # ------------------------------------------
-    # PAGE: CALENDAR (Placeholder for Step 4)
-    # ------------------------------------------
+            st.divider()
+
+            if not st.session_state.modules:
+                st.info("👋 You don't have any modules yet! Click **'➕ Add new module'** above or **'✨ Load Demo Student'** in the sidebar.")
+            else:
+                cols = st.columns(2)
+                for idx, mod in enumerate(st.session_state.modules):
+                    with cols[idx % 2]:
+                        st.markdown(f"""
+                            <div class="module-card" style="border-top: 4px solid {mod['color']};">
+                                <div style="display:flex; justify-content:space-between; align-items:center;">
+                                    <h3 style="margin:0; color:#1E293B;">{mod['icon']} {mod['name']}</h3>
+                                    <span style="background:{mod['color']}20; color:{mod['color']}; padding:3px 10px; border-radius:999px; font-size:0.8rem; font-weight:600;">Coef {mod['coef']}</span>
+                                </div>
+                                <p style="color:#64748B; font-size:0.9rem; margin: 10px 0 6px 0;">
+                                    📄 {len(mod['docs'])} document(s) uploaded · Readiness: <b>{mod['readiness']}%</b>
+                                </p>
+                            </div>
+                        """, unsafe_allow_html=True)
+                        st.progress(mod["readiness"] / 100)
+                        if st.button(f"Open {mod['name']} →", key=f"open_{mod['id']}", use_container_width=True):
+                            st.session_state.selected_module = mod["id"]
+                            st.rerun()
+                        st.write("")
+
     elif st.session_state.page == "Calendar":
         st.title("📅 Exam Calendar & Smart Plan")
         st.info("Coming in **Step 4**: Interactive exam scheduler (+ Add exam), automatic revision generator, and daily detailed timeline.")
