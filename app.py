@@ -213,6 +213,82 @@ def generate_smart_plan():
     st.session_state.revision_plan = plan
     today_items = plan.get(str(today), [])
     st.session_state.today_hours = sum(it["hours"] for it in today_items if it["type"] == "study")
+if "quiz_module_id" not in st.session_state:
+    st.session_state.quiz_module_id = None
+if "quiz_questions" not in st.session_state:
+    st.session_state.quiz_questions = []
+if "quiz_index" not in st.session_state:
+    st.session_state.quiz_index = 0
+if "quiz_score" not in st.session_state:
+    st.session_state.quiz_score = 0
+if "error_notebook" not in st.session_state:
+    st.session_state.error_notebook = []
+if "session_active" not in st.session_state:
+    st.session_state.session_active = False
+
+def get_adapted_advice(energy, stress, duration_min):
+    if stress >= 4:
+        return "High stress detected: take a 5-minute breathing break first, then do a light flashcard & easy quiz session.", "Light Review & Flashcards"
+    if energy <= 2 or duration_min <= 30:
+        return f"Low energy or short window ({duration_min} min): focusing on quick recall questions and key definitions.", "Short Active Recall"
+    if energy >= 4 and stress <= 2:
+        return f"Peak energy ({duration_min} min): tackling your hardest module topics and past exam exercises!", "Deep Focus & Past Exam Practice"
+    return f"Balanced state ({duration_min} min): 1 core exercise from your tutorials, followed by targeted quiz questions.", "Balanced Practice + Quiz"
+
+def generate_quiz_from_module(mod):
+    questions = []
+    # 1. Priorité aux questions ratées auparavant (Carnet d'erreurs)
+    past_mistakes = [q for q in st.session_state.error_notebook if q.get("module_id") == mod["id"]]
+    for m_q in past_mistakes[:2]:
+        q_copy = dict(m_q)
+        q_copy["is_retry"] = True
+        questions.append(q_copy)
+
+    # 2. Questions tirées des documents uploadés dans ce module
+    for doc in mod.get("docs", []):
+        sentences = [s.strip() for s in doc["content"].replace("\n", " ").split(".") if len(s.strip()) > 25]
+        for s in sentences[:2]:
+            words = s.split()
+            if len(words) >= 6:
+                target_word = max(words[1:-1], key=len).strip(",;:()")
+                masked = s.replace(target_word, "________", 1)
+                questions.append({
+                    "module_id": mod["id"],
+                    "source": f"{doc['title']} ({doc['type']})",
+                    "question": f"Complete this key statement from your course:\n\"{masked}.\"",
+                    "options": [
+                        target_word,
+                        "Conservation of momentum",
+                        "Linear independence",
+                        "Asymptotic complexity"
+                    ] if target_word not in ["Conservation of momentum", "Linear independence", "Asymptotic complexity"] else [
+                        target_word,
+                        "Thermodynamic equilibrium",
+                        "Eigenvalue decomposition",
+                        "Entropy reduction"
+                    ],
+                    "answer": target_word,
+                    "hint": f"Look at the section in {doc['title']} (starts with '{target_word[:2]}...').",
+                    "is_retry": False
+                })
+
+    # 3. Question de secours si le module n'a pas encore de document
+    if not questions:
+        questions.append({
+            "module_id": mod["id"],
+            "source": f"{mod['name']} · General Syllabus",
+            "question": f"What is the best active recall strategy to boost your {mod['name']} readiness ({mod['readiness']}%)?",
+            "options": [
+                "Testing yourself on past exams without looking at notes",
+                "Re-reading the lecture passively 5 times",
+                "Highlighting every single sentence",
+                "Studying only the night before"
+            ],
+            "answer": "Testing yourself on past exams without looking at notes",
+            "hint": "Active retrieval strengthens memory far more than passive reading.",
+            "is_retry": False
+        })
+    return questions[:6]
 
 def extract_text_from_file(uploaded_file):
     if uploaded_file.name.endswith(".pdf"):
@@ -687,8 +763,122 @@ else:
     # PAGE: STUDY SESSION (Placeholder for Step 5)
     # ------------------------------------------
     elif st.session_state.page == "Study session":
-        st.title("⏱️ Adaptive Study Session")
-        st.info("Coming in **Step 5**: 10-second Wellbeing Check-in (Energy/Stress), Pomodoro Timer, and AI Quiz Generator from your uploaded docs.")
+        st.caption("Right before you start")
+        st.markdown(f"<h1 style='margin-top:-10px; color:{text_main};'>⏱️ Study session</h1>", unsafe_allow_html=True)
+
+        if not st.session_state.modules:
+            st.warning("Add a module first (or click **'✨ Load Demo Student'** in the sidebar) to start a study session.")
+        else:
+            left_checkin, right_quiz = st.columns([1.05, 1.55], gap="large")
+
+            # COLONNE GAUCHE : Quick Check-in (10 secondes) + Minuteur Pomodoro
+            with left_checkin:
+                st.markdown(f"""
+                    <div style="background:{card_bg}; border:1px solid {border_col}; border-radius:18px; padding:18px; margin-bottom:14px;">
+                        <h3 style="margin:0; color:{text_main};">Quick check-in</h3>
+                        <p style="color:{text_muted}; font-size:0.82rem; margin-top:2px;">10 seconds so the session fits how you feel</p>
+                    </div>
+                """, unsafe_allow_html=True)
+
+                mod_ids = [m["id"] for m in st.session_state.modules]
+                default_idx = mod_ids.index(st.session_state.quiz_module_id) if st.session_state.quiz_module_id in mod_ids else 0
+                selected_mod = st.selectbox(
+                    "Target module",
+                    st.session_state.modules,
+                    index=default_idx,
+                    format_func=lambda m: f"{m['icon']} {m['name']} (Readiness: {m['readiness']}%)"
+                )
+                st.session_state.quiz_module_id = selected_mod["id"]
+
+                energy = st.radio("How is your energy? (1 = Exhausted, 5 = Full)", [1, 2, 3, 4, 5], index=2, horizontal=True)
+                stress = st.radio("How stressed do you feel? (1 = Calm, 5 = Very stressed)", [1, 2, 3, 4, 5], index=1, horizontal=True)
+                duration = st.radio("How much time do you have?", [30, 45, 60, 90], index=2, format_func=lambda x: f"{x} min", horizontal=True)
+
+                advice_text, mode_badge = get_adapted_advice(energy, stress, duration)
+                st.info(f"✦ **Your adapted session · {duration} min ({mode_badge})**\n\n{advice_text}")
+
+                if st.button("✦ Start / Generate Quiz Session", type="primary", use_container_width=True):
+                    st.session_state.quiz_questions = generate_quiz_from_module(selected_mod)
+                    st.session_state.quiz_index = 0
+                    st.session_state.quiz_score = 0
+                    st.session_state.session_active = True
+                    st.rerun()
+
+                # Petit minuteur Pomodoro intégré
+                with st.expander("⏳ Focus Timer (25 min work / 5 min break)"):
+                    t_col1, t_col2 = st.columns(2)
+                    t_col1.metric("Focus Block", "25:00 min")
+                    t_col2.metric("Rest Break", "05:00 min")
+                    st.caption("Tip: Complete the quiz on the right during your 25-minute focus sprint.")
+
+            # COLONNE DROITE : Quiz interactif basé sur les documents du module
+            with right_quiz:
+                if not st.session_state.session_active or not st.session_state.quiz_questions:
+                    st.markdown(f"""
+                        <div style="background:{card_bg}; border:1px solid {border_col}; border-radius:18px; padding:40px 24px; text-align:center;">
+                            <h3 style="color:{text_main};">Ready when you are</h3>
+                            <p style="color:{text_muted};">Complete your 10-second check-in on the left and click <b>Start / Generate Quiz Session</b> to practice questions extracted from your uploaded courses.</p>
+                        </div>
+                    """, unsafe_allow_html=True)
+                else:
+                    qs = st.session_state.quiz_questions
+                    idx = st.session_state.quiz_index
+
+                    if idx < len(qs):
+                        q = qs[idx]
+                        st.markdown(f"""
+                            <div style="background:{card_bg}; border:1px solid {border_col}; border-radius:18px; padding:20px;">
+                                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                                    <span style="background:{selected_mod['color']}20; color:{selected_mod['color']}; padding:4px 12px; border-radius:999px; font-size:0.8rem; font-weight:700;">
+                                        {selected_mod['name']} · Question {idx + 1} / {len(qs)}
+                                    </span>
+                                    <span style="color:{text_muted}; font-size:0.8rem;">{"🔁 Error Notebook Retry" if q.get("is_retry") else "⏱️ Active Recall"}</span>
+                                </div>
+                                <h3 style="color:{text_main}; margin-top:8px;">{q['question']}</h3>
+                            </div>
+                        """, unsafe_allow_html=True)
+                        st.progress((idx + 1) / len(qs))
+
+                        user_choice = st.radio("Choose your answer:", q["options"], key=f"q_choice_{idx}")
+                        st.caption(f"📄 Based on your document: **{q['source']}**")
+
+                        b_hint, b_check = st.columns([1, 1.5])
+                        with b_hint:
+                            if st.button("💡 Hint", use_container_width=True):
+                                st.info(q["hint"])
+                        with b_check:
+                            if st.button("Check answer →", type="primary", use_container_width=True):
+                                if user_choice == q["answer"]:
+                                    st.session_state.quiz_score += 1
+                                    # Retirer du carnet d'erreurs si réussie
+                                    st.session_state.error_notebook = [
+                                        e for e in st.session_state.error_notebook if e["question"] != q["question"]
+                                    ]
+                                    st.toast("Correct! +5% readiness boost", icon="✅")
+                                else:
+                                    # Ajouter au carnet d'erreurs pour la prochaine fois
+                                    if not any(e["question"] == q["question"] for e in st.session_state.error_notebook):
+                                        st.session_state.error_notebook.append(q)
+                                    st.toast(f"Saved to Error Notebook! Correct: {q['answer']}", icon="📌")
+                                st.session_state.quiz_index += 1
+                                st.rerun()
+                    else:
+                        # Résultat final & Mise à jour automatique du score de préparation
+                        total_q = len(qs)
+                        score = st.session_state.quiz_score
+                        pct = int((score / total_q) * 100)
+                        boost = 6 if pct >= 70 else 2
+                        selected_mod["readiness"] = min(100, selected_mod["readiness"] + boost)
+                        generate_smart_plan()
+
+                        st.success(f"🎉 **Session Complete! Score: {score}/{total_q} ({pct}%)**")
+                        st.write(f"Your **{selected_mod['name']}** readiness increased by **+{boost}%** (now **{selected_mod['readiness']}%**), and your revision plan has been updated automatically!")
+                        if st.session_state.error_notebook:
+                            st.warning(f"📌 **{len(st.session_state.error_notebook)} question(s)** saved in your Error Notebook — they will reappear automatically in your next quiz.")
+
+                        if st.button("🔄 Practice another set", type="primary"):
+                            st.session_state.session_active = False
+                            st.rerun()
 
     # ------------------------------------------
     # PAGE: SETTINGS (JSON Export / Import)
