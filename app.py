@@ -1,5 +1,6 @@
 import streamlit as st
 from datetime import date, timedelta
+import calendar
 import json
 
 # 1. Page configuration
@@ -115,6 +116,104 @@ def get_today_plan_text():
     return f"Today: {st.session_state.today_hours:g}h of smart revision"
 
 # 3. Custom CSS matching Figma design
+if "night_mode" not in st.session_state:
+    st.session_state.night_mode = False
+if "selected_date" not in st.session_state:
+    st.session_state.selected_date = str(date.today())
+if "revision_plan" not in st.session_state:
+    st.session_state.revision_plan = {}
+if "missed_shift" not in st.session_state:
+    st.session_state.missed_shift = 0
+
+def generate_smart_plan():
+    today = date.today()
+    plan = {}
+    if not st.session_state.exams or not st.session_state.modules:
+        st.session_state.revision_plan = {}
+        st.session_state.today_hours = 0.0
+        return
+
+    mod_map = {m["id"]: m for m in st.session_state.modules}
+    weight_mult = {"Small · 20%": 0.8, "Medium · 50%": 1.0, "Large · 70%": 1.3}
+
+    # Placer les examens dans le planning
+    upcoming_exams = []
+    for ex in st.session_state.exams:
+        d_str = ex["date"]
+        plan.setdefault(d_str, []).append({
+            "type": "exam",
+            "module_name": ex["module_name"],
+            "title": f"{ex['module_name'].upper()} EXAM",
+            "color": ex["color"],
+            "hours": 0
+        })
+        ex_date = date.fromisoformat(d_str)
+        if ex_date > today:
+            upcoming_exams.append((ex_date, ex))
+
+    if not upcoming_exams:
+        st.session_state.revision_plan = plan
+        return
+
+    max_date = max(d for d, _ in upcoming_exams)
+    total_days = min((max_date - today).days, 21)
+
+    for offset in range(total_days):
+        cur_day = today + timedelta(days=offset)
+        cur_str = str(cur_day)
+        # Si un examen a lieu ce jour-là, pas de grosse séance en plus
+        if any(item["type"] == "exam" for item in plan.get(cur_str, [])):
+            continue
+
+        # Jour de repos léger la veille du premier examen si décalage pair
+        if offset == 3 and st.session_state.missed_shift == 0:
+            plan.setdefault(cur_str, []).append({
+                "type": "rest",
+                "module_name": "Rest day",
+                "title": "Rest day",
+                "color": "#94A3B8",
+                "hours": 0
+            })
+            continue
+
+        # Calcul du score de priorité : coefficient x urgence x retard
+        scored = []
+        for ex_date, ex in upcoming_exams:
+            days_until = (ex_date - cur_day).days
+            if days_until > 0:
+                mod = mod_map.get(ex["module_id"], {"coef": 3, "readiness": 50})
+                coef = mod.get("coef", 3)
+                deficit = max(0.2, (100 - mod.get("readiness", 50)) / 100.0)
+                urgency = 1.0 / days_until
+                w = weight_mult.get(ex.get("weight", "Medium · 50%"), 1.0)
+                score = coef * urgency * deficit * w * (1 + 0.15 * st.session_state.missed_shift)
+                scored.append((score, ex, mod))
+
+        scored.sort(key=lambda x: x[0], reverse=True)
+        daily_cap = 3.5
+        used = 0.0
+        for score, ex, mod in scored[:2]:
+            if used >= daily_cap:
+                break
+            dur = 1.5 if score > 1.2 else 1.0
+            if used + dur > daily_cap:
+                dur = 1.0
+            doc_hint = mod["docs"][0]["title"] if mod.get("docs") else "Key concepts"
+            plan.setdefault(cur_str, []).append({
+                "type": "study",
+                "module_id": ex["module_id"],
+                "module_name": ex["module_name"],
+                "title": f"{ex['module_name']} · {doc_hint}",
+                "short": f"{ex['module_name']} {dur:g}h",
+                "color": ex["color"],
+                "hours": dur
+            })
+            used += dur
+
+    st.session_state.revision_plan = plan
+    today_items = plan.get(str(today), [])
+    st.session_state.today_hours = sum(it["hours"] for it in today_items if it["type"] == "study")
+
 def extract_text_from_file(uploaded_file):
     if uploaded_file.name.endswith(".pdf"):
         try:
@@ -126,7 +225,12 @@ def extract_text_from_file(uploaded_file):
     return uploaded_file.read().decode("utf-8", errors="ignore")
 
 sidebar_disp = "block" if st.session_state.entered else "none"
-app_bg = "#F8FAFC" if st.session_state.entered else "radial-gradient(circle at 15% 25%, #DCEBFE 0%, transparent 45%), radial-gradient(circle at 85% 30%, #FCE7D8 0%, transparent 45%), radial-gradient(circle at 50% 85%, #DCFCE7 0%, #F8FAFC 60%)"
+is_night = st.session_state.night_mode and st.session_state.entered
+app_bg = "#13172B" if is_night else ("#F6F8FC" if st.session_state.entered else "radial-gradient(circle at 15% 25%, #DCEBFE 0%, transparent 45%), radial-gradient(circle at 85% 30%, #FCE7D8 0%, transparent 45%), radial-gradient(circle at 50% 85%, #DCFCE7 0%, #F8FAFC 60%)")
+card_bg = "#1D233D" if is_night else "#FFFFFF"
+text_main = "#F1F5F9" if is_night else "#1E293B"
+text_muted = "#94A3B8" if is_night else "#64748B"
+border_col = "#2E3659" if is_night else "#E2E8F0"
 
 st.markdown(f"""
     <style>
@@ -207,6 +311,12 @@ st.markdown(f"""
         box-shadow: 0 2px 10px rgba(0,0,0,0.03);
         margin-bottom: 0.5rem;
     }}
+    [data-testid="stSidebar"] {{
+        background-color: {"#181D36" if is_night else "#FFFFFF"} !important;
+    }}
+    .stApp, .stApp p, .stApp h1, .stApp h2, .stApp h3, .stApp label {{
+        color: {text_main};
+    }}
     </style>
 """, unsafe_allow_html=True)
 
@@ -267,11 +377,14 @@ else:
                 st.divider()
         if st.button("✨ Load Demo Student", use_container_width=True):
             load_demo_student()
+            generate_smart_plan()
             st.toast("Demo student data loaded!", icon="🎓")
             st.rerun()
 
         st.write("")
         st.write("")
+        st.session_state.night_mode = st.toggle("🌙 Night mode", value=st.session_state.night_mode)
+
         if st.button("⬅️ Back to Landing", use_container_width=True):
             st.session_state.entered = False
             st.rerun()
@@ -409,8 +522,166 @@ else:
                         st.write("")
 
     elif st.session_state.page == "Calendar":
-        st.title("📅 Exam Calendar & Smart Plan")
-        st.info("Coming in **Step 4**: Interactive exam scheduler (+ Add exam), automatic revision generator, and daily detailed timeline.")
+        if st.session_state.exams and not st.session_state.revision_plan:
+            generate_smart_plan()
+
+        today = date.today()
+        sel_date = date.fromisoformat(st.session_state.selected_date)
+
+        # Disposition 2 colonnes : Calendrier à gauche (2.3) + Programme du jour à droite (1.1)
+        cal_col, day_col = st.columns([2.3, 1.1], gap="large")
+
+        with cal_col:
+            # En-tête : Nombre d'examens + Mois + Boutons Today & + Add exam
+            h_left, h_mid, h_right = st.columns([2.5, 0.8, 1.1])
+            with h_left:
+                st.caption(f"{len(st.session_state.exams)} exam(s) coming up")
+                st.markdown(f"<h1 style='margin-top:-10px; color:{text_main};'>{sel_date.strftime('%B %Y')}</h1>", unsafe_allow_html=True)
+            with h_mid:
+                st.write("")
+                if st.button("Today", use_container_width=True):
+                    st.session_state.selected_date = str(today)
+                    st.rerun()
+            with h_right:
+                st.write("")
+                with st.popover("➕ Add exam", use_container_width=True):
+                    st.subheader("Add an exam")
+                    if not st.session_state.modules:
+                        st.warning("Create a module first (or click 'Load Demo Student').")
+                    else:
+                        mod_names = [f"{m['icon']} {m['name']} · coef {m['coef']}" for m in st.session_state.modules]
+                        chosen_idx = st.selectbox("Module", range(len(mod_names)), format_func=lambda i: mod_names[i])
+                        chosen_mod = st.session_state.modules[chosen_idx]
+
+                        ex_date = st.date_input("Exam date", value=today + timedelta(days=5), min_value=today)
+                        ex_weight = st.radio(
+                            "How much does this exam count in the module grade?",
+                            ["Small · 20%", "Medium · 50%", "Large · 70%"],
+                            index=1,
+                            horizontal=True
+                        )
+                        st.caption(f"Your progress in this module so far: **{chosen_mod['readiness']}%**")
+                        st.progress(chosen_mod["readiness"] / 100)
+
+                        days_est = max(1, (ex_date - today).days)
+                        st.info(f"✨ Your revision plan will be generated automatically over the next **{days_est} day(s)**, prioritizing weak topics.")
+
+                        if st.button("➕ Add exam and plan", type="primary", use_container_width=True):
+                            st.session_state.exams.append({
+                                "module_id": chosen_mod["id"],
+                                "module_name": chosen_mod["name"],
+                                "title": f"{chosen_mod['name']} Exam",
+                                "date": str(ex_date),
+                                "weight": ex_weight,
+                                "color": chosen_mod["color"]
+                            })
+                            generate_smart_plan()
+                            st.rerun()
+
+            # Cartes des examens à venir (comme en haut de ton Figma)
+            if st.session_state.exams:
+                ex_cols = st.columns(min(len(st.session_state.exams), 3))
+                for idx, ex in enumerate(st.session_state.exams[:3]):
+                    d_left = (date.fromisoformat(ex["date"]) - today).days
+                    d_label = "Today" if d_left == 0 else (f"in {d_left} days" if d_left > 0 else "Passed")
+                    mod_obj = next((m for m in st.session_state.modules if m["id"] == ex["module_id"]), {"coef": 3})
+                    with ex_cols[idx]:
+                        st.markdown(f"""
+                            <div style="background:{card_bg}; border:1px solid {border_col}; border-radius:12px; padding:10px 14px; border-left:4px solid {ex['color']}; margin-bottom:14px;">
+                                <div style="font-weight:700; color:{text_main}; font-size:0.95rem;">{ex['module_name']}</div>
+                                <div style="color:{text_muted}; font-size:0.78rem;">{date.fromisoformat(ex['date']).strftime('%b %d')} · {d_label} · coef {mod_obj['coef']}</div>
+                            </div>
+                        """, unsafe_allow_html=True)
+
+            # Grille mensuelle du calendrier (Mon -> Sun)
+            cal_matrix = calendar.monthcalendar(sel_date.year, sel_date.month)
+            days_header = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+            h_cols = st.columns(7)
+            for i, d_name in enumerate(days_header):
+                h_cols[i].markdown(f"<p style='text-align:center; color:{text_muted}; font-size:0.8rem; font-weight:600; margin-bottom:4px;'>{d_name}</p>", unsafe_allow_html=True)
+
+            for week in cal_matrix:
+                w_cols = st.columns(7)
+                for i, day_num in enumerate(week):
+                    with w_cols[i]:
+                        if day_num == 0:
+                            st.write("")
+                        else:
+                            cell_date = date(sel_date.year, sel_date.month, day_num)
+                            cell_str = str(cell_date)
+                            items = st.session_state.revision_plan.get(cell_str, [])
+                            is_sel = (cell_str == st.session_state.selected_date)
+
+                            # Badge visuel sous le numéro du jour
+                            badge_html = ""
+                            for it in items[:1]:
+                                if it["type"] == "exam":
+                                    badge_html = f"<div style='background:{it['color']}; color:white; font-size:0.65rem; font-weight:700; padding:2px 5px; border-radius:5px; text-align:center; margin-top:2px;'>{it['title'][:12]}</div>"
+                                elif it["type"] == "rest":
+                                    badge_html = f"<div style='color:{text_muted}; font-size:0.68rem; text-align:center; margin-top:2px;'>Rest day</div>"
+                                else:
+                                    badge_html = f"<div style='color:{it['color']}; font-size:0.68rem; font-weight:600; text-align:center; margin-top:2px;'>{it['short']}</div>"
+
+                            if st.button(f"{day_num}", key=f"day_{cell_str}", use_container_width=True, type="primary" if is_sel else "secondary"):
+                                st.session_state.selected_date = cell_str
+                                st.rerun()
+                            if badge_html:
+                                st.markdown(badge_html, unsafe_allow_html=True)
+
+        # PANNEAU DE DROITE : Programme détaillé du jour sélectionné (Figma right panel)
+        with day_col:
+            st.markdown(f"""
+                <div style="background:{card_bg}; border:1px solid {border_col}; border-radius:18px; padding:18px;">
+                    <h3 style="margin:0; color:{text_main};">{sel_date.strftime('%A, %d %B')}</h3>
+                    <p style="color:#4F86F7; font-size:0.82rem; margin-top:4px;">✦ Generated for you · {sum(x['hours'] for x in st.session_state.revision_plan.get(str(sel_date), [])):g}h of study</p>
+                </div>
+            """, unsafe_allow_html=True)
+            st.write("")
+
+            day_events = st.session_state.revision_plan.get(str(sel_date), [])
+
+            # Emploi du temps fixe + séances générées
+            schedule_blocks = [("08:00", "Classes", "From your timetable", "#94A3B8")]
+            hour_cursor = 14
+            for ev in day_events:
+                if ev["type"] == "exam":
+                    schedule_blocks.append(("09:00", ev["title"], "Official exam slot", ev["color"]))
+                elif ev["type"] == "rest":
+                    schedule_blocks.append(("15:00", "Rest & Recovery", "Protected break before exam", "#10B981"))
+                else:
+                    schedule_blocks.append((f"{hour_cursor:02d}:00", ev["title"], f"Smart revision · {ev['hours']:g}h", ev["color"]))
+                    hour_cursor += 2
+            schedule_blocks.append(("18:00", "Sport", "Fixed activity", "#94A3B8"))
+            schedule_blocks.append(("23:00", "Sleep", "Protected time", "#64748B"))
+
+            for time_lbl, title_lbl, sub_lbl, col_hex in schedule_blocks:
+                st.markdown(f"""
+                    <div style="display:flex; gap:10px; align-items:flex-start; margin-bottom:10px;">
+                        <span style="color:{text_muted}; font-size:0.75rem; min-width:38px; padding-top:8px;">{time_lbl}</span>
+                        <div style="flex:1; background:{col_hex}18; border-left:4px solid {col_hex}; border-radius:10px; padding:8px 12px;">
+                            <div style="font-weight:700; color:{text_main}; font-size:0.85rem;">{title_lbl}</div>
+                            <div style="color:{text_muted}; font-size:0.75rem;">{sub_lbl}</div>
+                        </div>
+                    </div>
+                """, unsafe_allow_html=True)
+
+            st.divider()
+            total_h = sum(x["hours"] for x in day_events)
+            load_label = "Light" if total_h <= 1.5 else ("Balanced" if total_h <= 3.0 else "Intense")
+            st.caption(f"**Daily load · {load_label}** ({total_h:g}h / 3.5h max)")
+            st.progress(min(1.0, total_h / 3.5))
+
+            c_miss, c_start = st.columns(2)
+            with c_miss:
+                if st.button("🔄 Missed session", use_container_width=True, help="Rebalance remaining days"):
+                    st.session_state.missed_shift += 1
+                    generate_smart_plan()
+                    st.toast("Plan rebalanced automatically!", icon="🔄")
+                    st.rerun()
+            with c_start:
+                if st.button("✦ Start session", type="primary", use_container_width=True):
+                    st.session_state.page = "Study session"
+                    st.rerun()
 
     # ------------------------------------------
     # PAGE: STUDY SESSION (Placeholder for Step 5)
